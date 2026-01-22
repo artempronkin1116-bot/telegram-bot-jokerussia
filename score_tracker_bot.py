@@ -1,81 +1,94 @@
 import requests
 from bs4 import BeautifulSoup
 from telegram import Update
-from telegram.ext import Application, CommandHandler, ContextTypes
-import random  # Для случайного выбора анекдота
-import re  # Для работы с регулярными выражениями
+from telegram.ext import Updater, CommandHandler, CallbackContext
+import random
+import os
 
-# Токен от BotFather
-TOKEN = '8124634568:AAEz4ug4za0bcGf_-t2MV-YcFm6UpSfcLFg'
-
-# Словарь для хранения отправленных шуток для каждого пользователя
-user_sent_jokes = {}
-
-def get_jokes(user_id):
-    url = "https://www.anekdot.ru/"
+# Функция для поиска аудио на сайте
+def search_audio(query):
+    url = f'https://zvukogram.com/?s={query}'
     response = requests.get(url)
-    soup = BeautifulSoup(response.text, 'html.parser')
     
-    # Находим все элементы, содержащие анекдоты
-    jokes = soup.find_all('div', class_='topicbox')
+    if response.status_code != 200:
+        return "Ошибка при запросе на сайт."
+
+    soup = BeautifulSoup(response.content, 'html.parser')
+    # Находим все ссылки на аудио, например, по тегу <a> или <audio>
+    audio_links = []
+
+    # Допустим, ссылки на аудио находятся в теге <a> с определённым классом
+    for link in soup.find_all('a', class_='audio-link-class'):  # Замените на актуальный класс или тег
+        audio_links.append(link['href'])
     
-    # Если анекдоты найдены, возвращаем случайный
-    if jokes:
-        # Получаем случайный анекдот
-        joke = random.choice(jokes).text.strip()
-        
-        # Убираем все лишнее, включая имена авторов и другие фразы
-        joke = re.sub(r"(\s*—\s*[\w\s]+)$", "", joke)  # Убираем "— автор"
-        joke = re.sub(r"\s*★{2,}\s*$", "", joke)  # Убираем звезды (★★)
-        joke = re.sub(r"\s*([A-Za-z0-9]+)$", "", joke)  # Убираем возможные никнеймы
-        joke = re.sub(r"(читать далее|основано на реальных событиях|источник|поделиться)[^\w\s]*", "", joke, flags=re.IGNORECASE)
-        
-        # Дополнительно убираем ссылки, если они присутствуют
-        joke = re.sub(r"http\S+", "", joke)  # Убираем ссылки
-        
-        # Убираем лишние пробелы
-        joke = ' '.join(joke.split())
-        
-        # Если для этого пользователя уже есть шутки, которые он получил
-        if user_id in user_sent_jokes:
-            # Проверяем, чтобы шутка не повторялась
-            while joke in user_sent_jokes[user_id]:
-                joke = random.choice(jokes).text.strip()
-                joke = re.sub(r"(\s*—\s*[\w\s]+)$", "", joke)
-                joke = re.sub(r"\s*★{2,}\s*$", "", joke)  # Убираем звезды
-                joke = re.sub(r"\s*([A-Za-z0-9]+)$", "", joke)  # Убираем никнеймы
-                joke = re.sub(r"(читать далее|основано на реальных событиях|источник|поделиться)[^\w\s]*", "", joke, flags=re.IGNORECASE)
-                joke = re.sub(r"http\S+", "", joke)  # Убираем ссылки
-                joke = ' '.join(joke.split())  # Убираем лишние пробелы
-        
-        # Если пользователь еще не получал шутки, создаем для него новый список
-        if user_id not in user_sent_jokes:
-            user_sent_jokes[user_id] = []
-        
-        # Добавляем шутку в список отправленных для этого пользователя
-        user_sent_jokes[user_id].append(joke)
-        
-        return joke
-    return "Извините, не удалось найти анекдоты."
+    if not audio_links:
+        return "Не найдено аудио по запросу."
+    
+    return audio_links
 
-async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("Привет! Я могу рассказать тебе анекдот. Напиши /joke, и я его пришлю!")
+# Функция для отправки случайной шутки
+def get_jokes():
+    jokes = [
+        "Как поймать кошку? Просто подождите, пока она не замурлыкает.",
+        "Почему программисты не могут плавать? Потому что у них всегда проблемы с состоянием потока.",
+        "Что делает кот на компьютере? Печатает мышь!"
+    ]
+    return random.choice(jokes)
 
-async def joke(update: Update, context: ContextTypes.DEFAULT_TYPE):
+# Функция для отправки голосового сообщения
+def send_voice(update: Update, context: CallbackContext, audio_url: str) -> None:
     user_id = update.message.from_user.id  # Получаем id пользователя
-    joke = get_jokes(user_id)
-    await update.message.reply_text(joke)
+    chat_id = update.message.chat_id
+    
+    # Загружаем аудио с сайта
+    audio_response = requests.get(audio_url)
+    
+    # Сохраняем файл на диск
+    audio_file_path = f"temp_audio_{user_id}.ogg"
+    with open(audio_file_path, 'wb') as f:
+        f.write(audio_response.content)
+    
+    # Отправляем голосовое сообщение
+    with open(audio_file_path, 'rb') as f:
+        context.bot.send_voice(chat_id=chat_id, voice=f)
+    
+    # Удаляем временный файл после отправки
+    os.remove(audio_file_path)
 
-# Настройка бота с тайм-аутом
-application = Application.builder().token(TOKEN).build()
+# Функция, которая обрабатывает команду поиска аудио
+def search(update: Update, context: CallbackContext) -> None:
+    query = " ".join(context.args)
+    
+    if not query:
+        update.message.reply_text("Пожалуйста, введите запрос для поиска аудио.")
+        return
 
-# Обработчики команд
-start_handler = CommandHandler('start', start)
-joke_handler = CommandHandler('joke', joke)
+    audio_links = search_audio(query)
+    
+    if isinstance(audio_links, list):
+        # Отправляем первое найденное аудио как голосовое сообщение
+        send_voice(update, context, audio_links[0])
+    else:
+        # Если была ошибка
+        update.message.reply_text(audio_links)
 
-# Добавляем обработчики
-application.add_handler(start_handler)
-application.add_handler(joke_handler)
+# Функция для отправки шутки
+def joke(update: Update, context: CallbackContext) -> None:
+    joke = get_jokes()
+    update.message.reply_text(joke)
 
-# Запускаем бота с тайм-аутом
-application.run_polling(timeout=30)  # Установлен тайм-аут в 30 секунд
+# Основная функция запуска бота
+def main():
+    # Замените YOUR_TOKEN на токен вашего бота
+    updater = Updater("YOUR_TOKEN", use_context=True)
+    dp = updater.dispatcher
+    
+    # Обработчик команд
+    dp.add_handler(CommandHandler("search", search))
+    dp.add_handler(CommandHandler("joke", joke))
+    
+    updater.start_polling()
+    updater.idle()
+
+if __name__ == '__main__':
+    main()
